@@ -7,7 +7,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { nanoid } from 'nanoid';
 import { v4 as uuidv4 } from 'uuid';
-import db from './db.js';
+import supabase from './supabase.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,80 +61,90 @@ app.post('/api/upload/logo', upload.single('logo'), (req, res) => {
 });
 
 // Create demo
-app.post('/api/demos', (req, res) => {
-	const { title, brandColor, logoUrl, steps } = req.body || {};
-	if (!steps || !Array.isArray(steps) || steps.length === 0) {
-		return res.status(400).json({ error: 'Steps are required' });
-	}
-	const demoId = uuidv4();
-	const shareSlug = nanoid(10);
-	const insertDemo = db.prepare(
-		'INSERT INTO demos (id, title, brand_color, logo_url, share_slug) VALUES (?, ?, ?, ?, ?)'
-	);
-	insertDemo.run(demoId, title || null, brandColor || null, logoUrl || null, shareSlug);
-
-	const insertStep = db.prepare(
-		'INSERT INTO steps (demo_id, step_index, image_url, annotations_json) VALUES (?, ?, ?, ?)'
-	);
-	const insertMany = db.transaction((stepsList) => {
-		for (const step of stepsList) {
-			const annotations = Array.isArray(step.annotations) ? step.annotations : [];
-			insertStep.run(
-				demoId,
-				Number(step.index) || 0,
-				step.imageUrl,
-				JSON.stringify(annotations)
-			);
+app.post('/api/demos', async (req, res) => {
+	try {
+		const { title, brandColor, logoUrl, steps } = req.body || {};
+		if (!steps || !Array.isArray(steps) || steps.length === 0) {
+			return res.status(400).json({ error: 'Steps are required' });
 		}
-	});
-	insertMany(steps.map((s, idx) => ({ ...s, index: idx })));
+		const demoId = uuidv4();
+		const shareSlug = nanoid(10);
 
-	res.json({ id: demoId, shareSlug });
+		const { error: demoErr } = await supabase.from('demos').insert([
+			{ id: demoId, title: title || null, brand_color: brandColor || null, logo_url: logoUrl || null, share_slug: shareSlug }
+		]);
+		if (demoErr) return res.status(500).json({ error: demoErr.message });
+
+		const stepRows = steps.map((s, idx) => ({
+			demo_id: demoId,
+			step_index: idx,
+			image_url: s.imageUrl,
+			annotations_json: s.annotations || [],
+		}));
+		const { error: stepsErr } = await supabase.from('steps').insert(stepRows);
+		if (stepsErr) return res.status(500).json({ error: stepsErr.message });
+
+		res.json({ id: demoId, shareSlug });
+	} catch (e) {
+		res.status(500).json({ error: 'Server error' });
+	}
 });
 
 // Get demo for editing by id
-app.get('/api/demos/:id', (req, res) => {
-	const { id } = req.params;
-	const demo = db.prepare('SELECT * FROM demos WHERE id = ?').get(id);
-	if (!demo) return res.status(404).json({ error: 'Not found' });
-	const steps = db
-		.prepare('SELECT id, step_index, image_url, annotations_json FROM steps WHERE demo_id = ? ORDER BY step_index ASC')
-		.all(id)
-		.map((row) => ({
-			id: row.id,
-			index: row.step_index,
-			imageUrl: row.image_url,
-			annotations: JSON.parse(row.annotations_json || '[]'),
-		}));
-	res.json({
-		id: demo.id,
-		title: demo.title,
-		brandColor: demo.brand_color,
-		logoUrl: demo.logo_url,
-		shareSlug: demo.share_slug,
-		steps,
-	});
+app.get('/api/demos/:id', async (req, res) => {
+	try {
+		const { id } = req.params;
+		const { data: demo, error: demoErr } = await supabase.from('demos').select('*').eq('id', id).single();
+		if (demoErr) return res.status(404).json({ error: 'Not found' });
+		const { data: steps, error: stepsErr } = await supabase
+			.from('steps')
+			.select('id, step_index, image_url, annotations_json')
+			.eq('demo_id', id)
+			.order('step_index', { ascending: true });
+		if (stepsErr) return res.status(500).json({ error: stepsErr.message });
+		res.json({
+			id: demo.id,
+			title: demo.title,
+			brandColor: demo.brand_color,
+			logoUrl: demo.logo_url,
+			shareSlug: demo.share_slug,
+			steps: (steps || []).map((row) => ({
+				id: row.id,
+				index: row.step_index,
+				imageUrl: row.image_url,
+				annotations: row.annotations_json || [],
+			})),
+		});
+	} catch (e) {
+		res.status(500).json({ error: 'Server error' });
+	}
 });
 
 // Public fetch by slug
-app.get('/api/public/:slug', (req, res) => {
-	const { slug } = req.params;
-	const demo = db.prepare('SELECT * FROM demos WHERE share_slug = ?').get(slug);
-	if (!demo) return res.status(404).json({ error: 'Not found' });
-	const steps = db
-		.prepare('SELECT step_index, image_url, annotations_json FROM steps WHERE demo_id = ? ORDER BY step_index ASC')
-		.all(demo.id)
-		.map((row) => ({
-			index: row.step_index,
-			imageUrl: row.image_url,
-			annotations: JSON.parse(row.annotations_json || '[]'),
-		}));
-	res.json({
-		title: demo.title,
-		brandColor: demo.brand_color,
-		logoUrl: demo.logo_url,
-		steps,
-	});
+app.get('/api/public/:slug', async (req, res) => {
+	try {
+		const { slug } = req.params;
+		const { data: demo, error: demoErr } = await supabase.from('demos').select('*').eq('share_slug', slug).single();
+		if (demoErr || !demo) return res.status(404).json({ error: 'Not found' });
+		const { data: steps, error: stepsErr } = await supabase
+			.from('steps')
+			.select('step_index, image_url, annotations_json')
+			.eq('demo_id', demo.id)
+			.order('step_index', { ascending: true });
+		if (stepsErr) return res.status(500).json({ error: stepsErr.message });
+		res.json({
+			title: demo.title,
+			brandColor: demo.brand_color,
+			logoUrl: demo.logo_url,
+			steps: (steps || []).map((row) => ({
+				index: row.step_index,
+				imageUrl: row.image_url,
+				annotations: row.annotations_json || [],
+			})),
+		});
+	} catch (e) {
+		res.status(500).json({ error: 'Server error' });
+	}
 });
 
 app.listen(PORT, () => {
