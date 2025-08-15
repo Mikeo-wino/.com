@@ -3,7 +3,6 @@ import cors from 'cors';
 import multer from 'multer';
 import morgan from 'morgan';
 import path from 'path';
-import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { nanoid } from 'nanoid';
 import { v4 as uuidv4 } from 'uuid';
@@ -14,50 +13,85 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+const STORAGE_BUCKET = process.env.STORAGE_BUCKET || 'boto-uploads';
 
-const uploadsDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-	fs.mkdirSync(uploadsDir, { recursive: true });
-}
-
-const storage = multer.diskStorage({
-	destination: function (req, file, cb) {
-		cb(null, uploadsDir);
-	},
-	filename: function (req, file, cb) {
-		const ext = path.extname(file.originalname);
-		const base = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9-_]/g, '_');
-		cb(null, `${Date.now()}_${base}${ext}`);
-	},
-});
-
+const storage = multer.memoryStorage();
 const upload = multer({ storage });
 
 app.use(cors());
 app.use(morgan('dev'));
 app.use(express.json({ limit: '10mb' }));
-app.use('/uploads', express.static(uploadsDir));
+
+async function ensureBucket() {
+	try {
+		const { data: buckets, error: listErr } = await supabase.storage.listBuckets();
+		if (listErr) {
+			console.warn('Failed to list buckets:', listErr.message);
+		}
+		const exists = (buckets || []).some(b => b.name === STORAGE_BUCKET);
+		if (!exists) {
+			const { error: createErr } = await supabase.storage.createBucket(STORAGE_BUCKET, { public: true });
+			if (createErr) {
+				console.warn('Failed to create bucket:', createErr.message);
+			}
+		}
+	} catch (e) {
+		console.warn('Bucket check/create error');
+	}
+}
 
 // Health check
 app.get('/api/health', (req, res) => {
 	res.json({ ok: true });
 });
 
+function safeExt(filename) {
+	const ext = path.extname(filename || '').toLowerCase();
+	return ext && ext.length <= 6 ? ext : '';
+}
+
+function safeBase(filename) {
+	const ext = path.extname(filename || '');
+	return path.basename(filename || 'file', ext).replace(/[^a-zA-Z0-9-_]/g, '_');
+}
+
+async function uploadToStorage(file, prefix) {
+	const ext = safeExt(file.originalname);
+	const base = safeBase(file.originalname);
+	const objectPath = `${prefix}/${Date.now()}_${base}_${nanoid(6)}${ext}`;
+	const { error: upErr } = await supabase.storage.from(STORAGE_BUCKET).upload(objectPath, file.buffer, {
+		contentType: file.mimetype || 'application/octet-stream',
+		upsert: false,
+	});
+	if (upErr) throw new Error(upErr.message);
+	const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(objectPath);
+	return data.publicUrl;
+}
+
 // Upload screenshots
-app.post('/api/upload', upload.array('images', 50), (req, res) => {
-	const files = (req.files || []).map(f => ({
-		url: `/uploads/${path.basename(f.path)}`,
-		originalName: f.originalname,
-		mimetype: f.mimetype,
-		size: f.size,
-	}));
-	res.json({ files });
+app.post('/api/upload', upload.array('images', 50), async (req, res) => {
+	try {
+		const files = req.files || [];
+		const uploaded = [];
+		for (const f of files) {
+			const url = await uploadToStorage(f, 'screenshots');
+			uploaded.push({ url, originalName: f.originalname, mimetype: f.mimetype, size: f.size });
+		}
+		res.json({ files: uploaded });
+	} catch (e) {
+		res.status(500).json({ error: 'Upload failed' });
+	}
 });
 
 // Upload logo
-app.post('/api/upload/logo', upload.single('logo'), (req, res) => {
-	if (!req.file) return res.status(400).json({ error: 'No file' });
-	res.json({ url: `/uploads/${path.basename(req.file.path)}` });
+app.post('/api/upload/logo', upload.single('logo'), async (req, res) => {
+	try {
+		if (!req.file) return res.status(400).json({ error: 'No file' });
+		const url = await uploadToStorage(req.file, 'logos');
+		res.json({ url });
+	} catch (e) {
+		res.status(500).json({ error: 'Upload failed' });
+	}
 });
 
 // Create demo
@@ -147,6 +181,8 @@ app.get('/api/public/:slug', async (req, res) => {
 	}
 });
 
-app.listen(PORT, () => {
-	console.log(`Boto backend listening on http://localhost:${PORT}`);
+ensureBucket().then(() => {
+	app.listen(PORT, () => {
+		console.log(`Boto backend listening on http://localhost:${PORT}`);
+	});
 });

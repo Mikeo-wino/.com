@@ -5,7 +5,7 @@ Minimal web app to create and share interactive click-through demos from screens
 ## Tech stack
 - Frontend: React + Vite + Tailwind CSS
 - Backend: Node.js + Express
-- Database: Supabase (Postgres)
+- Database: Supabase (Postgres) + Supabase Storage (public bucket)
 
 ## Monorepo structure
 ```
@@ -19,6 +19,7 @@ frontend/
 - Create a project at `https://app.supabase.com`
 - In the SQL editor, run the SQL from `backend/supabase-schema.sql`
 - Get your Project URL and Service Role key from Project Settings → API
+- (Optional) Set a custom bucket name in `.env` via `STORAGE_BUCKET` (defaults to `boto-uploads`). The server will auto-create it as a public bucket on first run.
 
 ### 2) Backend
 ```bash
@@ -48,13 +49,13 @@ npm run dev
 - Share: persists to Supabase and returns public slug
 
 ## API
-- POST /api/upload — multipart field `images[]` (PNG/JPG)
-- POST /api/upload/logo — multipart field `logo`
+- POST /api/upload — multipart field `images[]` (PNG/JPG), returns public URLs from Supabase Storage
+- POST /api/upload/logo — multipart field `logo`, returns public URL from Supabase Storage
 - POST /api/demos — body: `{ title, brandColor, logoUrl, steps: [{ imageUrl, annotations: [...] }] }`
 - GET /api/demos/:id — fetch demo for editing
 - GET /api/public/:slug — public payload for share link
 
 ## Notes
-- For production, store uploads in cloud storage (e.g., Supabase Storage or S3) and serve via CDN. Currently saved locally under `backend/uploads/` for MVP.
+- Uploads are now stored in Supabase Storage under the configured public bucket.
 - No auth in MVP; anyone can create a demo and receive a unique public link.
 - This is a minimal implementation designed to be extended.

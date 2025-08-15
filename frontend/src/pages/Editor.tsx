@@ -132,7 +132,7 @@ export default function Editor() {
 		Array.from(files).forEach(f => fd.append('images', f));
 		const res = await fetch(`${API_BASE}/api/upload`, { method: 'POST', body: fd });
 		const data = await res.json();
-		const newSteps: Step[] = data.files.map((f: any) => ({ imageUrl: `${API_BASE}${f.url}`, annotations: [] }));
+		const newSteps: Step[] = data.files.map((f: any) => ({ imageUrl: f.url, annotations: [] }));
 		setSteps(prev => [...prev, ...newSteps]);
 		setActiveIndex(steps.length);
 	};
@@ -142,7 +142,7 @@ export default function Editor() {
 		fd.append('logo', file);
 		const res = await fetch(`${API_BASE}/api/upload/logo`, { method: 'POST', body: fd });
 		const data = await res.json();
-		setLogoUrl(`${API_BASE}${data.url}`);
+		setLogoUrl(data.url);
 	};
 
 	const handleSave = async () => {
